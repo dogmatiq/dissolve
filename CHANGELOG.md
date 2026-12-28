@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog], and this project adheres to
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
+## [Unreleased]
+
+### Fixed
+
+- `dnssd.UnicastResolver` returned incomplete results when a unicast DNS server
+  sent a truncated UDP response. It now retries the query over TCP to retrieve
+  the complete response.
+
 ## [0.5.2] - 2025-04-08
 
 ### Fixed

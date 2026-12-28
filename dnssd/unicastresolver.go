@@ -286,24 +286,48 @@ func (r *UnicastResolver) query(
 	return nil, false, nil
 }
 
-// query performs a DNS query against all of the servers in r.Config.
+// queryServer performs a DNS query against a single server, retrying over TCP
+// if a UDP response is truncated.
 func (r *UnicastResolver) queryServer(
 	ctx context.Context,
 	addr string,
 	req *dns.Msg,
 ) (*dns.Msg, bool) {
-	client := r.Client
-	if client == nil {
-		client = &dns.Client{}
+	var client dns.Client
+	if r.Client != nil {
+		client = *r.Client
 	}
 
-	conn, err := client.Dial(addr)
+	res, err := exchange(ctx, &client, addr, req)
+
+	if res != nil && res.Truncated {
+		if network, ok := tcpNetwork(client.Net); ok {
+			client.Net = network
+			res, err = exchange(ctx, &client, addr, req)
+		}
+	}
+
 	if err != nil {
 		return nil, false
 	}
 
+	return res, res != nil
+}
+
+// exchange performs a single DNS exchange with a server using the given client.
+func exchange(
+	ctx context.Context,
+	client *dns.Client,
+	addr string,
+	req *dns.Msg,
+) (*dns.Msg, error) {
+	conn, err := client.DialContext(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create a context that is always canceled when we are finished with this
-	// server.
+	// exchange.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -311,11 +335,30 @@ func (r *UnicastResolver) queryServer(
 	// it's before or after the exchange is complete. This also terminates the
 	// exchange if the parent ctx is canceled for any reason, including reaching
 	// its deadline.
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
-		conn.Close()
+		_ = conn.Close()
 	}()
 
-	res, _, _ := client.ExchangeWithConn(req, conn)
-	return res, res != nil
+	res, _, err := client.ExchangeWithConnContext(ctx, req, conn)
+	cancel()
+	<-done
+
+	return res, err
+}
+
+// tcpNetwork returns the TCP network corresponding to the given UDP network.
+func tcpNetwork(network string) (string, bool) {
+	switch network {
+	case "", "udp":
+		return "tcp", true
+	case "udp4":
+		return "tcp4", true
+	case "udp6":
+		return "tcp6", true
+	default:
+		return "", false
+	}
 }
